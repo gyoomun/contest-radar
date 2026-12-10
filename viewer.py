@@ -49,9 +49,7 @@ SELECT n.id, n.title, n.url, n.organizer, n.posted_at, n.apply_start, n.apply_en
        (SELECT json_agg(json_build_object('name', s.name, 'url', l.url) ORDER BY s.name)
         FROM notice_links l JOIN sources s ON s.id = l.source_id WHERE l.notice_id = n.id) AS links
 FROM notices n LEFT JOIN marks m ON m.notice_id = n.id
--- 지원할 공고만: 마감일이 지났거나, 오늘 마감인데 마감 시각이 지난 공고는 뺀다
-WHERE n.apply_end IS NULL OR n.apply_end > CURRENT_DATE
-   OR n.apply_end = CURRENT_DATE AND (n.apply_end_time IS NULL OR n.apply_end_time >= LOCALTIME)
+-- 마감 지난 공고도 보낸다. 기본은 화면에서 숨기고 '마감 지난 것도' 를 켜면 보인다
 ORDER BY n.apply_end NULLS LAST, n.posted_at DESC NULLS LAST
 """
 
@@ -115,6 +113,7 @@ td.no,th.no{padding-left:2px;padding-right:2px;color:var(--mute);font-size:14px;
     <label class="tg"><input type="checkbox" id="soon">D-7 이내</label>
     <label class="tg"><input type="checkbox" id="unknown" checked>마감일 모름 포함</label>
     <label class="tg" title="출석부·결과 발표·휴관 안내처럼 모집이 아닌 글"><input type="checkbox" id="norec">모집 아닌 글도</label>
+    <label class="tg"><input type="checkbox" id="past">마감 지난 것도</label>
   </div>
 </header>
 <main><table><thead><tr>
@@ -139,7 +138,7 @@ const label=d=>{const v=picked('#'+d.id); d.dataset.n=v.length;
   d.querySelector('summary').textContent=!v.length?'전체 '+d.dataset.t:v.length===1?v[0]:`${d.dataset.t} ${v.length}개`};
 document.querySelectorAll('details.ms').forEach(d=>d.addEventListener('change',()=>{label(d); render()}));
 // 필터·정렬을 이 기기(브라우저)에 저장해 새로고침해도 남게. 저장소를 못 쓰면(시크릿 등) 그냥 안 남는다
-const FKEY='radar-filters', TOGGLES=['#star','#onlynew','#soon','#unknown','#norec'];
+const FKEY='radar-filters', TOGGLES=['#star','#onlynew','#soon','#unknown','#norec','#past'];
 function saveF(){try{localStorage.setItem(FKEY,JSON.stringify({q:$('#q').value, sortKey, asc,
   tg:Object.fromEntries(TOGGLES.map(s=>[s,$(s).checked])),
   ms:Object.fromEntries([...document.querySelectorAll('details.ms')].map(d=>[d.id,picked('#'+d.id)]))}))}catch(e){}}
@@ -156,23 +155,23 @@ function render(){
     cat=picked('#cat'), tt=picked('#tt'), rg=picked('#rg'), any=(have,want)=>!want.length||(have||[]).some(v=>want.includes(v));
   /* 검색어가 공고 번호 하나뿐이면 다른 필터를 무시하고 그 공고만(묶여서 사라진 예전 번호도) */
   const idq=words.length===1&&/^\d+$/.test(words[0])?+words[0]:null, idHit=r=>r.id===idq||(r.aliases||[]).includes(idq);
-  const now=new Date(), closed=r=>r.apply_end&&new Date(`${r.apply_end}T${r.apply_end_time||'23:59'}:59`)<now;
-  let rows=idq&&data.some(idHit)?data.filter(idHit):data.filter(r=>!closed(r)&&any(r.links.map(l=>l.name),src)
+  const now=new Date(), closed=r=>!!r.apply_end&&new Date(`${r.apply_end}T${r.apply_end_time||'23:59'}:59`)<now;
+  let rows=idq&&data.some(idHit)?data.filter(idHit):data.filter(r=>(!closed(r)||$('#past').checked)&&any(r.links.map(l=>l.name),src)
     &&(r.is_recruit!==false||$('#norec').checked)
     &&(!$('#star').checked||r.star)&&(!$('#onlynew').checked||r.is_new)
     &&any(r.category,cat)
     &&(any(r.target_types,tt)||(tt.length&&(r.target_types||[]).includes('누구나')))
     &&(any(r.regions,rg)||(rg.length&&(r.regions||[]).includes('전국')))
     &&(r.apply_end||$('#unknown').checked)
-    &&(!$('#soon').checked||(r.apply_end&&dday(r.apply_end)<=7))
+    &&(!$('#soon').checked||(r.apply_end&&!closed(r)&&dday(r.apply_end)<=7))
     &&words.every(w=>w===String(r.id)||[r.title,r.organizer,r.summary,r.target,...(r.target_types||[]),...(r.regions||[]),r.top_prize,r.top_gift,r.award,r.memo].join(' ').toLowerCase().includes(w)));
   const sk=sortKey||'apply_end', up=sortKey?asc:true;
-  rows.sort((a,b)=>{const x=a[sk]??'',y=b[sk]??''; if(!x&&y)return 1; if(x&&!y)return -1; return (x<y?-1:x>y?1:0)*(up?1:-1)});
+  rows.sort((a,b)=>{if(!sortKey&&closed(a)!==closed(b))return closed(a)?1:-1; if(!sortKey&&closed(a))return a.apply_end<b.apply_end?1:-1; const x=a[sk]??'',y=b[sk]??''; if(!x&&y)return 1; if(x&&!y)return -1; return (x<y?-1:x>y?1:0)*(up?1:-1)});
   document.querySelectorAll('th[data-k]').forEach(th=>th.querySelector('.ar').textContent=th.dataset.k===sortKey?(asc?'▲':'▼'):'');
   $('#count').textContent=`${rows.length}건 / 전체 ${data.length}건`;
   $('#rows').innerHTML=rows.map((r,i)=>{const d=dday(r.apply_end);
-    const cls=d==null?'none':d<=3?'hot':d<=7?'warn':'';
-    return `<tr data-id="${r.id}"><td class="no">${i+1}</td><td class="id">${r.id}</td><td class="stc"><button class="st${r.star?' on':''}" data-act="star" title="관심">${r.star?'★':'☆'}</button></td><td><span class="dd ${cls}">${d==null?'모름':d===0?'오늘':'D-'+d}</span><div style="color:var(--mute);font-size:14px;white-space:nowrap">${r.apply_end||''}</div>${r.apply_end_time?`<div style="font-size:14px;white-space:nowrap">${r.apply_end_time} 마감</div>`:''}</td>
+    const past=closed(r), cls=d==null||past?'none':d<=3?'hot':d<=7?'warn':'';
+    return `<tr data-id="${r.id}"><td class="no">${i+1}</td><td class="id">${r.id}</td><td class="stc"><button class="st${r.star?' on':''}" data-act="star" title="관심">${r.star?'★':'☆'}</button></td><td><span class="dd ${cls}">${past?'마감':d==null?'모름':d===0?'오늘':'D-'+d}</span><div style="color:var(--mute);font-size:14px;white-space:nowrap">${r.apply_end||''}</div>${r.apply_end_time?`<div style="font-size:14px;white-space:nowrap">${r.apply_end_time} 마감</div>`:''}</td>
       <td class="tags">${r.is_new?'<span class="new">NEW</span>':''}${cats(r)}</td>
       <td class="t"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a><span class="mbtn" data-act="memo">${r.memo?'메모 고치기':'메모'}</span>${r.summary?`<div class="sub">${esc(r.summary)}</div>`:''}${r.memo?`<div class="memo">${esc(r.memo)}</div>`:''}<div><button class="cp" data-act="copy">링크 복사</button></div></td>
       <td class="c pz">${r.top_prize?`<b>${esc(r.top_prize)}</b>`:''}${r.top_gift?`<span class="g">${esc(r.top_gift)}</span>`:''}${r.award?`<span class="aw">${esc(r.award)}</span>`:''}</td>
@@ -185,7 +184,7 @@ function render(){
 document.querySelectorAll('th[data-k]').forEach(th=>th.insertAdjacentHTML('beforeend','<span class="ar"></span>'));
 document.querySelectorAll('th[data-k]').forEach(th=>th.onclick=()=>{const k=th.dataset.k, first=!['prize_value','total_prize_won','support_won'].includes(k);
   if(sortKey!==k){sortKey=k; asc=first} else if(asc===first) asc=!first; else sortKey=null; render()});
-['#q','#star','#onlynew','#soon','#unknown','#norec'].forEach(s=>$(s).addEventListener('input',render));
+['#q','#star','#onlynew','#soon','#unknown','#norec','#past'].forEach(s=>$(s).addEventListener('input',render));
 const save=r=>fetch('/api/mark',{method:'POST',body:JSON.stringify({id:r.id,star:r.star,memo:r.memo})});
 $('#rows').addEventListener('click',e=>{const act=e.target.dataset.act; if(!act)return;
   const r=data.find(x=>x.id==e.target.closest('tr').dataset.id);
